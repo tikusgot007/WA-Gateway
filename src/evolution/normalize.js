@@ -262,6 +262,52 @@ function extractIncomingReaction(key, messageObj) {
   return { emoji: Array.from(emoji).slice(0, REACTION_TEXT_MAX_CHARS).join(''), targetId };
 }
 
+/**
+ * Tipe asosiasi album WhatsApp (terverifikasi dari data nyata produksi aulia7,
+ * `messageContextInfo.messageAssociation`: 360 baris imageMessage bertipe 1).
+ */
+const MEDIA_ALBUM_ASSOCIATION_TYPE = 1;
+const ALBUM_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function extractAlbumMeta(key, messageObj) {
+  const album = messageObj && messageObj.albumMessage;
+  if (!album || typeof album !== 'object') return null;
+  const albumId = key && typeof key.id === 'string' ? key.id.trim() : '';
+  if (!ALBUM_ID_PATTERN.test(albumId)) return null;
+
+  const imgCount = mediaLengthToNumber(album.expectedImageCount);
+  const vidCount = mediaLengthToNumber(album.expectedVideoCount);
+  const total =
+    (imgCount !== null && imgCount > 0 ? Math.floor(imgCount) : 0) +
+    (vidCount !== null && vidCount > 0 ? Math.floor(vidCount) : 0);
+
+  return {
+    albumId,
+    expectedCount: total >= 1 && total <= 200 ? total : null,
+  };
+}
+
+function extractAlbumContext(record, messageObj) {
+  const assoc =
+    (messageObj && messageObj.messageContextInfo && messageObj.messageContextInfo.messageAssociation) ||
+    (record && record.messageContextInfo && record.messageContextInfo.messageAssociation) ||
+    null;
+  if (!assoc || typeof assoc !== 'object') return null;
+
+  const isAlbum =
+    assoc.associationType === MEDIA_ALBUM_ASSOCIATION_TYPE ||
+    assoc.associationType === 'MEDIA_ALBUM';
+  if (!isAlbum) return null;
+
+  const parentId =
+    assoc.parentMessageKey && typeof assoc.parentMessageKey.id === 'string'
+      ? assoc.parentMessageKey.id.trim()
+      : '';
+  if (!ALBUM_ID_PATTERN.test(parentId)) return null;
+
+  return { albumId: parentId };
+}
+
 function noiseReason(record, messageObj) {
   if (record && record.messageStubType) return 'stub sistem (messageStubType)';
   if (!messageObj || typeof messageObj !== 'object') return null;
@@ -581,7 +627,10 @@ function normalizeMessagesUpsert(payload) {
     // Metadata/sistem (reaction, protocol, stub) bukan konten pelanggan.
     const noise = noiseReason(record, messageObj);
     if (noise) {
-      return { ok: false, skip: true, reason: 'pesan sistem/metadata dilewati: ' + noise };
+      const albumMeta = extractAlbumMeta(key, messageObj);
+      return albumMeta
+        ? { ok: false, skip: true, reason: 'pesan sistem/metadata dilewati: ' + noise, albumMeta }
+        : { ok: false, skip: true, reason: 'pesan sistem/metadata dilewati: ' + noise };
     }
 
     // Edit pelanggan (secretEncryptedMessage): BUKAN konten baru -- tandai
@@ -614,6 +663,13 @@ function normalizeMessagesUpsert(payload) {
     messageType = detectMessageType(messageObj);
     text = extractText(messageObj);
     extra = extractExtra(messageObj);
+
+    if (!extra && (messageType === 'image' || messageType === 'video' || messageType === 'document')) {
+      const albumCtx = extractAlbumContext(record, messageObj);
+      if (albumCtx) {
+        extra = { kind: 'album_item', album_id: albumCtx.albumId };
+      }
+    }
 
     if (messageType === null) {
       // Konten NYATA yang belum didukung: kirim penanda teks, JANGAN 'text' kosong
@@ -768,6 +824,8 @@ module.exports = {
   unwrapMessage,
   unsupportedLabel,
   extractExtra,
+  extractAlbumMeta,
+  extractAlbumContext,
   extractQuotedContext,
   extractForwardFlag,
   extractEditTarget,

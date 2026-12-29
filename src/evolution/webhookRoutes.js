@@ -16,6 +16,7 @@ const evolutionClient = require('./client');
 const groupInfo = require('./groupInfo');
 const { jidToPhone, isGroupJid } = require('./jid');
 const ownSent = require('./ownSentRegistry').instance;
+const albumStore = require('./albumStore').instance;
 
 /**
  * Receiver webhook Evolution API -> buffer durable Gateway (SQLite) ->
@@ -96,6 +97,10 @@ async function handleMessagesUpsert(req, res, payload) {
   const normalized = normalizeMessagesUpsert(payload);
 
   if (!normalized.ok) {
+    if (normalized.albumMeta && normalized.albumMeta.albumId) {
+      albumStore.rememberAlbum(normalized.albumMeta.albumId, normalized.albumMeta.expectedCount);
+      logger.debug('[EVOLUTION-IN] metadata wadah album dicatat', normalized.albumMeta);
+    }
     // `skip` = sengaja dilewati (reaction/protocol/stub/metadata) -> debug, bukan
     // warn. WARN hanya untuk payload yang benar-benar tidak bisa dipetakan.
     const logAt = normalized.skip ? logger.debug : logger.warn;
@@ -163,6 +168,13 @@ async function handleMessagesUpsert(req, res, payload) {
   delete event._evolutionMessage;
   delete event._evolutionMedia;
   delete event._isReaction;
+
+  if (event.extra && event.extra.kind === 'album_item' && !event.extra.expected_count) {
+    const expectedCount = albumStore.getExpectedCount(event.extra.album_id);
+    if (expectedCount) {
+      event.extra = { ...event.extra, expected_count: expectedCount };
+    }
+  }
 
   // Saring pesan yang DIKIRIM adapter sendiri (echo webhook) supaya tidak
   // masuk kembali ke Inbox sebagai pesan ganda.
